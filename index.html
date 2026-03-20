@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>SysMon AI — Real-Time System Monitor</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Syne:wght@400;700&display=swap');
+
+  :root {
+    --bg0:    #0a0c0f;
+    --bg1:    #111418;
+    --bg2:    #181c22;
+    --bg3:    #1e2329;
+    --border: #2a3040;
+    --text0:  #e8eaf0;
+    --text1:  #8b92a8;
+    --text2:  #555d70;
+    --green:  #00e5a0;
+    --blue:   #3b82f6;
+    --amber:  #f59e0b;
+    --red:    #f43f5e;
+    --purple: #a78bfa;
+    --cyan:   #22d3ee;
+    --mono:   'JetBrains Mono', monospace;
+    --sans:   'Syne', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg0);
+    color: var(--text0);
+    font-family: var(--mono);
+    font-size: 13px;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* ── Scanline overlay ─────────────────────── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0; pointer-events: none; z-index: 999;
+    background: repeating-linear-gradient(
+      0deg, transparent, transparent 2px,
+      rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.03) 4px
+    );
+  }
+
+  /* ── Header ───────────────────────────────── */
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 24px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg1);
+    position: sticky; top: 0; z-index: 10;
+  }
+  .logo { font-family: var(--sans); font-size: 16px; font-weight: 700; color: var(--green); letter-spacing: 0.05em; }
+  .logo span { color: var(--text1); font-weight: 400; }
+  .status-pill {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 12px; border-radius: 20px;
+    border: 1px solid var(--border);
+    font-size: 11px; color: var(--text1);
+    background: var(--bg2);
+  }
+  .dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--text2);
+    transition: background 0.3s;
+  }
+  .dot.live { background: var(--green); box-shadow: 0 0 6px var(--green); animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+  .header-right { display: flex; align-items: center; gap: 12px; }
+  #clock { font-size: 11px; color: var(--text2); font-family: var(--mono); }
+
+  /* ── Layout ───────────────────────────────── */
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr 320px;
+    grid-template-rows: auto auto auto;
+    gap: 1px;
+    background: var(--border);
+    border-top: 1px solid var(--border);
+  }
+
+  .panel {
+    background: var(--bg1);
+    padding: 16px;
+    position: relative;
+    overflow: hidden;
+  }
+  .panel::after {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--border), transparent);
+  }
+  .panel-label {
+    font-size: 10px; text-transform: uppercase; letter-spacing: 0.12em;
+    color: var(--text2); margin-bottom: 10px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .panel-label span { color: var(--text1); font-size: 11px; letter-spacing: 0; text-transform: none; }
+
+  /* ── Big metric number ─────────────────────── */
+  .big-val {
+    font-family: var(--sans);
+    font-size: 40px; font-weight: 700; line-height: 1;
+    color: var(--text0);
+    transition: color 0.4s;
+  }
+  .big-val.warn  { color: var(--amber); }
+  .big-val.crit  { color: var(--red); }
+  .big-val sup { font-size: 16px; font-weight: 400; color: var(--text2); vertical-align: super; }
+
+  .sub-stats {
+    display: flex; gap: 16px; margin-top: 8px;
+    font-size: 11px; color: var(--text2);
+  }
+  .sub-stats b { color: var(--text1); }
+
+  /* ── Progress bar ──────────────────────────── */
+  .bar-wrap {
+    height: 3px; background: var(--bg3); border-radius: 2px;
+    margin-top: 10px; overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%; border-radius: 2px;
+    background: var(--green);
+    transition: width 0.5s ease, background 0.4s;
+  }
+  .bar-fill.warn { background: var(--amber); }
+  .bar-fill.crit { background: var(--red); }
+
+  /* ── Charts ────────────────────────────────── */
+  .chart-wrap { position: relative; height: 90px; margin-top: 10px; }
+  .chart-wrap-tall { position: relative; height: 110px; margin-top: 10px; }
+
+  /* ── Spans 2 cols ──────────────────────────── */
+  .span2 { grid-column: span 2; }
+  .span3 { grid-column: span 3; }
+  .span4 { grid-column: span 4; }
+
+  /* ── Right sidebar ─────────────────────────── */
+  .sidebar { grid-column: 4; grid-row: 1 / span 2; }
+
+  /* ── AI Panel ──────────────────────────────── */
+  .ai-section { margin-top: 12px; }
+  .ai-row {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 6px 0; border-bottom: 1px solid var(--bg3);
+    font-size: 11px;
+  }
+  .ai-row:last-child { border-bottom: none; }
+  .ai-key { color: var(--text2); }
+  .ai-val { font-family: var(--mono); color: var(--text0); }
+  .badge {
+    padding: 2px 8px; border-radius: 3px; font-size: 10px;
+    font-weight: 600; letter-spacing: 0.05em;
+  }
+  .badge.low      { background: rgba(0,229,160,0.12); color: var(--green); }
+  .badge.moderate { background: rgba(245,158,11,0.15); color: var(--amber); }
+  .badge.high     { background: rgba(244,63,94,0.15);  color: var(--red);   }
+  .badge.anomaly  { background: rgba(167,139,250,0.15); color: var(--purple); }
+  .badge.stable   { background: rgba(59,130,246,0.12); color: var(--blue); }
+  .badge.rising   { background: rgba(245,158,11,0.15); color: var(--amber); }
+  .badge.volatile { background: rgba(244,63,94,0.15);  color: var(--red); }
+  .badge.falling  { background: rgba(34,211,238,0.12); color: var(--cyan); }
+  .badge.warming  { background: rgba(255,255,255,0.05); color: var(--text2); }
+
+  /* ── Risk gauge ──────────────────────────────── */
+  .risk-gauge {
+    display: flex; align-items: center; gap: 10px;
+    margin-top: 14px; padding: 10px 12px;
+    background: var(--bg2); border-radius: 6px;
+    border: 1px solid var(--border);
+  }
+  .risk-score {
+    font-family: var(--sans); font-size: 28px; font-weight: 700;
+    min-width: 56px; text-align: right;
+    transition: color 0.4s;
+  }
+  .risk-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em; }
+  .risk-bar-wrap {
+    flex: 1; height: 4px; background: var(--bg3); border-radius: 2px; overflow: hidden;
+  }
+  .risk-bar-fill {
+    height: 100%; border-radius: 2px;
+    background: linear-gradient(90deg, var(--green), var(--amber), var(--red));
+    transition: width 0.5s ease;
+  }
+
+  /* ── Process list ──────────────────────────── */
+  .proc-row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 5px 0; border-bottom: 1px solid var(--bg3);
+    font-size: 11px;
+  }
+  .proc-row:last-child { border-bottom: none; }
+  .proc-name { flex: 1; color: var(--text0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .proc-cpu  { width: 42px; text-align: right; color: var(--cyan); }
+  .proc-mem  { width: 42px; text-align: right; color: var(--purple); }
+
+  /* ── Log / alert stream ─────────────────────── */
+  #event-log {
+    height: 130px; overflow-y: auto;
+    font-size: 11px; line-height: 1.7;
+    scrollbar-width: thin;
+    scrollbar-color: var(--bg3) transparent;
+  }
+  .log-entry { display: flex; gap: 8px; }
+  .log-ts { color: var(--text2); flex-shrink: 0; }
+  .log-msg { color: var(--text1); }
+  .log-msg.alert { color: var(--amber); }
+  .log-msg.anomaly { color: var(--purple); }
+  .log-msg.critical { color: var(--red); }
+  .log-msg.ok { color: var(--green); }
+
+  /* ── Network row ─────────────────────────────── */
+  .net-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+  .net-card { background: var(--bg2); border-radius: 6px; padding: 10px 12px; }
+  .net-card .label { font-size: 10px; color: var(--text2); text-transform: uppercase; letter-spacing: 0.08em; }
+  .net-card .val { font-family: var(--sans); font-size: 22px; font-weight: 700; margin-top: 2px; }
+
+  /* ── Warmup overlay ──────────────────────────── */
+  #warmup {
+    position: fixed; inset: 0;
+    background: var(--bg0);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; z-index: 100;
+    transition: opacity 0.6s;
+  }
+  #warmup.hidden { opacity: 0; pointer-events: none; }
+  .wu-logo { font-family: var(--sans); font-size: 24px; font-weight: 700; color: var(--green); }
+  .wu-bar { width: 200px; height: 2px; background: var(--bg3); border-radius: 2px; overflow: hidden; }
+  .wu-fill { height: 100%; background: var(--green); border-radius: 2px; transition: width 0.5s; }
+  .wu-msg { font-size: 11px; color: var(--text2); }
+</style>
+</head>
+<body>
+
+<!-- Warmup overlay -->
+<div id="warmup">
+  <div class="wu-logo">SysMon AI</div>
+  <div class="wu-bar"><div class="wu-fill" id="wu-fill" style="width:0%"></div></div>
+  <div class="wu-msg" id="wu-msg">Connecting to backend…</div>
+</div>
+
+<!-- Header -->
+<header>
+  <div class="logo">SysMon<span> / AI</span></div>
+  <div class="header-right">
+    <div id="clock">--:--:--</div>
+    <div class="status-pill">
+      <div class="dot" id="status-dot"></div>
+      <span id="status-text">connecting</span>
+    </div>
+  </div>
+</header>
+
+<!-- Main grid -->
+<div class="grid">
+
+  <!-- CPU -->
+  <div class="panel" id="cpu-panel">
+    <div class="panel-label">CPU <span id="cpu-trend-badge"></span></div>
+    <div class="big-val" id="cpu-val">--<sup>%</sup></div>
+    <div class="sub-stats">
+      <div>Load <b id="cpu-load">-.-</b></div>
+      <div>Freq <b id="cpu-freq">-- GHz</b></div>
+      <div>Cores <b id="cpu-cores">-</b></div>
+    </div>
+    <div class="bar-wrap"><div class="bar-fill" id="cpu-bar" style="width:0%"></div></div>
+    <div class="chart-wrap"><canvas id="cpu-chart"></canvas></div>
+  </div>
+
+  <!-- Memory -->
+  <div class="panel" id="mem-panel">
+    <div class="panel-label">MEMORY <span id="mem-trend-badge"></span></div>
+    <div class="big-val" id="mem-val">--<sup>%</sup></div>
+    <div class="sub-stats">
+      <div>Used <b id="mem-used">-- GB</b></div>
+      <div>Total <b id="mem-total">-- GB</b></div>
+      <div>Swap <b id="mem-swap">--%</b></div>
+    </div>
+    <div class="bar-wrap"><div class="bar-fill" id="mem-bar" style="width:0%"></div></div>
+    <div class="chart-wrap"><canvas id="mem-chart"></canvas></div>
+  </div>
+
+  <!-- Disk -->
+  <div class="panel" id="disk-panel">
+    <div class="panel-label">DISK <span id="disk-trend-badge"></span></div>
+    <div class="big-val" id="disk-val">--<sup>%</sup></div>
+    <div class="sub-stats">
+      <div>Used <b id="disk-used">-- GB</b></div>
+      <div>Total <b id="disk-total">-- GB</b></div>
+    </div>
+    <div class="bar-wrap"><div class="bar-fill" id="disk-bar" style="width:0%"></div></div>
+    <div class="chart-wrap"><canvas id="disk-chart"></canvas></div>
+  </div>
+
+  <!-- AI Sidebar -->
+  <div class="panel sidebar">
+    <div class="panel-label">AI PREDICTIONS</div>
+
+    <div class="risk-gauge">
+      <div>
+        <div class="risk-label" style="color:var(--text2)">Failure Risk</div>
+        <div class="risk-score" id="risk-score" style="color:var(--green)">--</div>
+      </div>
+      <div style="flex:1">
+        <div class="risk-bar-wrap">
+          <div class="risk-bar-fill" id="risk-bar" style="width:0%"></div>
+        </div>
+        <div style="margin-top:6px; font-size:10px; color:var(--text2)">
+          Risk level: <span id="risk-level" class="badge low">—</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="ai-section">
+      <div class="ai-row">
+        <span class="ai-key">Anomaly</span>
+        <span id="anomaly-badge" class="badge stable">normal</span>
+      </div>
+      <div class="ai-row">
+        <span class="ai-key">Anomaly score</span>
+        <span class="ai-val" id="anomaly-score">--</span>
+      </div>
+      <div class="ai-row">
+        <span class="ai-key">CPU → 15s</span>
+        <span class="ai-val" id="cpu-forecast">--%</span>
+      </div>
+      <div class="ai-row">
+        <span class="ai-key">RAM → 15s</span>
+        <span class="ai-val" id="mem-forecast">--%</span>
+      </div>
+      <div class="ai-row">
+        <span class="ai-key">CPU trend</span>
+        <span id="cpu-trend-ai" class="badge stable">—</span>
+      </div>
+      <div class="ai-row">
+        <span class="ai-key">RAM trend</span>
+        <span id="mem-trend-ai" class="badge stable">—</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Network -->
+  <div class="panel span2">
+    <div class="panel-label">NETWORK</div>
+    <div class="net-grid">
+      <div class="net-card">
+        <div class="label">↑ Upload</div>
+        <div class="val" id="net-up" style="color:var(--cyan)">-- <small style="font-size:13px;color:var(--text2)">KB/s</small></div>
+      </div>
+      <div class="net-card">
+        <div class="label">↓ Download</div>
+        <div class="val" id="net-down" style="color:var(--blue)">-- <small style="font-size:13px;color:var(--text2)">KB/s</small></div>
+      </div>
+    </div>
+    <div class="chart-wrap" style="height:70px;margin-top:10px"><canvas id="net-chart"></canvas></div>
+  </div>
+
+  <!-- Processes -->
+  <div class="panel span2">
+    <div class="panel-label">TOP PROCESSES <span style="color:var(--text2);font-size:10px">by CPU</span></div>
+    <div style="display:flex;gap:0;font-size:10px;color:var(--text2);padding:3px 0;border-bottom:1px solid var(--bg3);margin-bottom:4px">
+      <span style="flex:1">Process</span>
+      <span style="width:42px;text-align:right">CPU%</span>
+      <span style="width:42px;text-align:right">MEM%</span>
+    </div>
+    <div id="proc-list"></div>
+  </div>
+
+  <!-- Event log -->
+  <div class="panel span4">
+    <div class="panel-label">EVENT LOG <span id="event-count" style="color:var(--text2)">0 events</span></div>
+    <div id="event-log"><div class="log-entry"><span class="log-ts">--:--:--</span><span class="log-msg">Waiting for data…</span></div></div>
+  </div>
+
+</div>
+
+<script>
+const WS_URL  = 'ws://localhost:8000/ws/metrics';
+const MAX_PTS = 60;
+
+// Chart.js default config
+Chart.defaults.color = '#555d70';
+Chart.defaults.borderColor = '#2a3040';
+Chart.defaults.font.family = "'JetBrains Mono', monospace";
+Chart.defaults.font.size = 10;
+
+function makeChart(id, color, fillColor, hasForecast) {
+  const ctx = document.getElementById(id).getContext('2d');
+  const datasets = [{
+    data: [],
+    borderColor: color,
+    borderWidth: 1.5,
+    fill: true,
+    backgroundColor: fillColor,
+    tension: 0.3,
+    pointRadius: 0,
+    label: 'live',
+  }];
+  if (hasForecast) {
+    datasets.push({
+      data: [],
+      borderColor: color,
+      borderWidth: 1,
+      borderDash: [4, 3],
+      fill: false,
+      backgroundColor: 'transparent',
+      tension: 0.3,
+      pointRadius: 0,
+      label: 'forecast',
+    });
+  }
+  return new Chart(ctx, {
+    type: 'line',
+    data: { labels: [], datasets },
+    options: {
+      animation: false,
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
+      scales: {
+        x: { display: false },
+        y: { display: false, min: 0, max: 100 },
+      },
+    },
+  });
+}
+
+const cpuChart  = makeChart('cpu-chart',  '#00e5a0', 'rgba(0,229,160,0.08)', true);
+const memChart  = makeChart('mem-chart',  '#3b82f6', 'rgba(59,130,246,0.08)', true);
+const diskChart = makeChart('disk-chart', '#a78bfa', 'rgba(167,139,250,0.08)', false);
+const netChart  = makeChart('net-chart',  '#22d3ee', 'rgba(34,211,238,0.06)', false);
+
+function pushPoint(chart, val, label) {
+  chart.data.labels.push(label);
+  chart.data.datasets[0].data.push(val);
+  if (chart.data.labels.length > MAX_PTS) {
+    chart.data.labels.shift();
+    chart.data.datasets[0].data.shift();
+  }
+}
+
+function setForecast(chart, series) {
+  if (!chart.data.datasets[1]) return;
+  const liveLen = chart.data.datasets[0].data.length;
+  const combined = new Array(liveLen).fill(null).concat(series);
+  chart.data.datasets[1].data = combined.slice(-MAX_PTS - series.length);
+}
+
+function updateChart(chart, val, label, series) {
+  pushPoint(chart, val, label);
+  if (series) setForecast(chart, series);
+  chart.update('none');
+}
+
+function levelClass(v) {
+  if (v >= 90) return 'crit';
+  if (v >= 70) return 'warn';
+  return '';
+}
+
+function setVal(id, v, suffix = '%') {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.className = 'big-val ' + levelClass(parseFloat(v));
+  el.innerHTML = `${v}<sup>${suffix}</sup>`;
+}
+
+function setBar(id, v) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.style.width = v + '%';
+  el.className = 'bar-fill ' + levelClass(v);
+}
+
+function badge(text, extraClass = '') {
+  return `<span class="badge ${extraClass || text}">${text}</span>`;
+}
+
+let events = [];
+function logEvent(msg, type = '') {
+  const now = new Date();
+  const ts  = now.toTimeString().slice(0,8);
+  events.unshift({ ts, msg, type });
+  if (events.length > 50) events.pop();
+  const log = document.getElementById('event-log');
+  log.innerHTML = events.map(e =>
+    `<div class="log-entry"><span class="log-ts">${e.ts}</span><span class="log-msg ${e.type}">${e.msg}</span></div>`
+  ).join('');
+  document.getElementById('event-count').textContent = events.length + ' events';
+}
+
+let ws, reconnectTimer;
+let warmingUp = true;
+let sampleCount = 0;
+
+function connect() {
+  ws = new WebSocket(WS_URL);
+
+  ws.onopen = () => {
+    document.getElementById('status-dot').classList.add('live');
+    document.getElementById('status-text').textContent = 'live';
+    document.getElementById('wu-msg').textContent = 'Collecting baseline data…';
+    logEvent('WebSocket connected', 'ok');
+    clearTimeout(reconnectTimer);
+  };
+
+  ws.onmessage = (e) => {
+    const d = JSON.parse(e.data);
+    sampleCount++;
+
+    const preds = d.predictions || {};
+    const ts    = new Date(d.timestamp * 1000).toTimeString().slice(0,8);
+
+    // Warmup handling
+    if (preds.status === 'warming_up') {
+      const need = preds.samples_needed || 20;
+      const pct  = Math.round((sampleCount / 20) * 100);
+      document.getElementById('wu-fill').style.width = pct + '%';
+      document.getElementById('wu-msg').textContent = `Training ML models… (${need} samples remaining)`;
+    } else if (warmingUp && preds.status === 'active') {
+      warmingUp = false;
+      document.getElementById('warmup').classList.add('hidden');
+      logEvent('ML pipeline active — all models trained', 'ok');
+    }
+
+    // CPU
+    const cpu = d.cpu.percent;
+    setVal('cpu-val', cpu.toFixed(1));
+    setBar('cpu-bar', cpu);
+    document.getElementById('cpu-load').textContent = d.cpu.load_avg_1m;
+    document.getElementById('cpu-freq').textContent = d.cpu.freq_mhz ? (d.cpu.freq_mhz / 1000).toFixed(2) + ' GHz' : '--';
+    document.getElementById('cpu-cores').textContent = d.cpu.per_core?.length || '--';
+
+    // Memory
+    const mem = d.memory.percent;
+    setVal('mem-val', mem.toFixed(1));
+    setBar('mem-bar', mem);
+    document.getElementById('mem-used').textContent  = d.memory.used_gb + ' GB';
+    document.getElementById('mem-total').textContent = d.memory.total_gb + ' GB';
+    document.getElementById('mem-swap').textContent  = d.memory.swap_percent + '%';
+
+    // Disk
+    const disk = d.disk.percent;
+    setVal('disk-val', disk.toFixed(1));
+    setBar('disk-bar', disk);
+    document.getElementById('disk-used').textContent  = d.disk.used_gb + ' GB';
+    document.getElementById('disk-total').textContent = d.disk.total_gb + ' GB';
+
+    // Network
+    document.getElementById('net-up').innerHTML   = `${d.network.sent_kbps} <small style="font-size:13px;color:var(--text2)">KB/s</small>`;
+    document.getElementById('net-down').innerHTML = `${d.network.recv_kbps} <small style="font-size:13px;color:var(--text2)">KB/s</small>`;
+
+    // Charts
+    const forecast = preds.forecast || {};
+    updateChart(cpuChart,  cpu,  ts, forecast.cpu_series);
+    updateChart(memChart,  mem,  ts, forecast.memory_series);
+    updateChart(diskChart, disk, ts, null);
+    updateChart(netChart,  Math.min(100, d.network.recv_kbps / 10), ts, null);
+
+    // Processes
+    const procs = d.processes || [];
+    document.getElementById('proc-list').innerHTML = procs.map(p =>
+      `<div class="proc-row">
+        <span class="proc-name">${p.name}</span>
+        <span class="proc-cpu">${p.cpu}%</span>
+        <span class="proc-mem">${p.mem}%</span>
+      </div>`
+    ).join('');
+
+    // AI Predictions
+    if (preds.status === 'active') {
+      const anomaly = preds.anomaly || {};
+      const trends  = preds.trends  || {};
+      const risk    = preds.risk    || {};
+
+      // Risk gauge
+      const riskScore = risk.score || 0;
+      const riskEl = document.getElementById('risk-score');
+      riskEl.textContent = riskScore.toFixed(0);
+      riskEl.style.color = riskScore >= 75 ? 'var(--red)' : riskScore >= 45 ? 'var(--amber)' : 'var(--green)';
+      document.getElementById('risk-bar').style.width = riskScore + '%';
+      document.getElementById('risk-level').className = `badge ${risk.risk_level || 'low'}`;
+      document.getElementById('risk-level').textContent = risk.risk_level || 'low';
+
+      // Anomaly
+      const isAnom = anomaly.is_anomaly;
+      const anomBadge = document.getElementById('anomaly-badge');
+      anomBadge.textContent = isAnom ? 'ANOMALY' : 'normal';
+      anomBadge.className = `badge ${isAnom ? 'anomaly' : 'stable'}`;
+      document.getElementById('anomaly-score').textContent = anomaly.score?.toFixed(3) || '--';
+
+      // Forecast
+      document.getElementById('cpu-forecast').textContent =
+        forecast.cpu_next_15s != null ? forecast.cpu_next_15s + '%' : '--';
+      document.getElementById('mem-forecast').textContent =
+        forecast.memory_next_15s != null ? forecast.memory_next_15s + '%' : '--';
+
+      // Trends
+      const cpuTrend = trends.cpu?.trend || 'stable';
+      const memTrend = trends.memory?.trend || 'stable';
+      document.getElementById('cpu-trend-ai').className = `badge ${cpuTrend}`;
+      document.getElementById('cpu-trend-ai').textContent = cpuTrend;
+      document.getElementById('mem-trend-ai').className = `badge ${memTrend}`;
+      document.getElementById('mem-trend-ai').textContent = memTrend;
+
+      // Trend badges in panel header
+      document.getElementById('cpu-trend-badge').innerHTML = badge(cpuTrend);
+      document.getElementById('mem-trend-badge').innerHTML = badge(memTrend);
+      document.getElementById('disk-trend-badge').innerHTML = badge(trends.disk?.trend || 'stable');
+
+      // Auto-log interesting events
+      if (isAnom && anomaly.confidence > 0.6) {
+        logEvent(`Anomaly detected — confidence ${(anomaly.confidence * 100).toFixed(0)}%`, 'anomaly');
+      }
+      if (risk.risk_level === 'high' && riskScore > 80) {
+        logEvent(`High failure risk: ${riskScore.toFixed(0)}/100`, 'critical');
+      }
+      if (cpu >= 90) logEvent(`CPU critical: ${cpu.toFixed(1)}%`, 'critical');
+      if (mem >= 90) logEvent(`Memory critical: ${mem.toFixed(1)}%`, 'critical');
+    }
+  };
+
+  ws.onclose = () => {
+    document.getElementById('status-dot').classList.remove('live');
+    document.getElementById('status-text').textContent = 'reconnecting…';
+    logEvent('Connection lost — retrying in 3s', 'alert');
+    reconnectTimer = setTimeout(connect, 3000);
+  };
+
+  ws.onerror = () => {
+    document.getElementById('wu-msg').textContent = 'Cannot reach backend — is it running?';
+  };
+}
+
+// Clock
+setInterval(() => {
+  document.getElementById('clock').textContent = new Date().toTimeString().slice(0, 8);
+}, 1000);
+
+connect();
+</script>
+</body>
+</html>
